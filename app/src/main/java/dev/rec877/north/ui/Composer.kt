@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -116,7 +115,8 @@ fun Composer(
     drafts: List<dev.rec877.north.Draft> = emptyList(),
     draftsLoading: Boolean = false,
     onOpenDrafts: (() -> Unit)? = null,
-    onSubmitWithSavedMediaIds: ((text: String, images: List<Uri>, savedMediaIds: List<String>, onDone: () -> Unit) -> Unit)? = null,
+    /** 下書きの添付とアンケートも送れる投稿処理。渡したときだけアンケートのボタンを出す（引用画面では出さない）。 */
+    onSubmitFull: ((text: String, images: List<Uri>, savedMediaIds: List<String>, poll: PollInput?, onDone: () -> Unit) -> Unit)? = null,
     onReportIssue: (String) -> Unit = {},
     /** 引用画面のように、開いた直後から入力させたいときに true */
     autoFocus: Boolean = false,
@@ -128,12 +128,14 @@ fun Composer(
     var pickError by remember { mutableStateOf<String?>(null) }
     var restoredMediaIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftPickerOpen by remember { mutableStateOf(false) }
+    val poll = remember { PollDraft() }
+    var pollEditorOpen by remember { mutableStateOf(false) }
     var directPostApproved by rememberSaveable(text) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     AutoFocus(autoFocus, focusRequester)
 
     LaunchedEffect(clearDraftVersion) {
-        if (clearDraftVersion > 0) { text = ""; images = emptyList() }
+        if (clearDraftVersion > 0) { text = ""; images = emptyList(); poll.clear() }
     }
 
     val picker = rememberLauncherForActivityResult(
@@ -145,10 +147,18 @@ fun Composer(
         images = next
         onDraftChanged(text, next)
     }
+    val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && images.size < MAX_MEDIA_ITEMS) {
+            val reason = unsupportedMediaReason(context.contentResolver.getType(uri))
+            if (reason == null) { images = (images + uri).distinct().take(MAX_MEDIA_ITEMS); onDraftChanged(text, images) }
+            else pickError = reason
+        }
+    }
 
     val weight = postWeight(text)
     val hasDeveloperTag = text.contains("#おうどんに伝えたい")
-    val canSend = !posting && (text.isNotBlank() || images.isNotEmpty() || restoredMediaIds.isNotEmpty()) && weight <= MAX_WEIGHT && (!hasDeveloperTag || directPostApproved)
+    val hasMedia = images.isNotEmpty() || restoredMediaIds.isNotEmpty()
+    val canSend = !posting && (text.isNotBlank() || hasMedia || poll.active) && weight <= MAX_WEIGHT && poll.valid && (!hasDeveloperTag || directPostApproved)
 
     if (hasDeveloperTag) {
         AppBugReportWarning(
@@ -211,12 +221,15 @@ fun Composer(
 
             if (restoredMediaIds.isNotEmpty()) Text("保存済みの添付 ${restoredMediaIds.size} 件", color = c.textMuted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
 
+            if (poll.active) PollSummary(poll, enabled = !posting) { pollEditorOpen = true }
+
             HorizontalDivider(color = c.border)
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val canAdd = images.size < MAX_MEDIA_ITEMS && !posting
+                // アンケートとメディアは同時に付けられない（Web版と同じ）
+                val canAdd = images.size < MAX_MEDIA_ITEMS && !posting && !poll.active
                 Box(
                     Modifier
                         .size(36.dp)
@@ -230,21 +243,17 @@ fun Composer(
                     contentAlignment = Alignment.Center,
                 ) { NorthIcon(NIcons.Image, c.accent, 22.dp, modifier = Modifier.size(22.dp)) }
 
-                Spacer(Modifier.weight(1f))
-
-                if (text.isNotEmpty()) {
-                    Text(
-                        "$weight/$MAX_WEIGHT",
-                        color = if (weight > MAX_WEIGHT) c.danger else c.textMuted,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.width(12.dp))
+                ComposerTool(NIcons.Gif, "GIFを追加", canAdd, 34.dp) { gifPicker.launch("image/gif") }
+                if (onSubmitFull != null) {
+                    ComposerTool(NIcons.Poll, "アンケートを追加", !posting && !hasMedia, 34.dp) { pollEditorOpen = true }
                 }
+
+                Spacer(Modifier.weight(1f))
 
                 // TLの下書きは送信ボタンのすぐ左に置き、片手で続けて操作しやすくする。
                 if (onOpenDrafts != null) {
-                    Text("下書き", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(end = 12.dp).clickable { onOpenDrafts(); draftPickerOpen = true })
+                    Text("下書き", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+                        modifier = Modifier.padding(end = 10.dp).clickable { onOpenDrafts(); draftPickerOpen = true })
                 }
 
                 // サイトの .composer__submit: 白ピル + 濃い文字
@@ -254,8 +263,8 @@ fun Composer(
                         .clip(CircleShape)
                         .background(c.post.copy(alpha = if (canSend) 1f else 0.5f))
                         .clickable(enabled = canSend) {
-                            val done = { text = ""; images = emptyList(); restoredMediaIds = emptyList(); onDraftChanged("", emptyList()) }
-                            if (onSubmitWithSavedMediaIds != null) onSubmitWithSavedMediaIds(text, images, restoredMediaIds, done)
+                            val done = { text = ""; images = emptyList(); restoredMediaIds = emptyList(); poll.clear(); onDraftChanged("", emptyList()) }
+                            if (onSubmitFull != null) onSubmitFull(text, images, restoredMediaIds, poll.toInput(), done)
                             else onSubmit(text, images, done)
                         }
                         .padding(horizontal = 16.dp),
@@ -266,12 +275,22 @@ fun Composer(
                         color = c.textOnPost,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
+            // ボタンの並びに入れると、幅の狭い端末で「ポストする」が折り返すため下に置く
+            if (text.isNotEmpty()) Text(
+                "$weight/$MAX_WEIGHT",
+                color = if (weight > MAX_WEIGHT) c.danger else c.textMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.End).padding(top = 6.dp),
+            )
         }
     }
     HorizontalDivider(color = c.border)
+    if (pollEditorOpen) PollEditorDialog(poll) { pollEditorOpen = false }
     if (draftPickerOpen) AlertDialog(
         onDismissRequest = { draftPickerOpen = false },
         containerColor = c.elev1,
@@ -283,7 +302,7 @@ fun Composer(
                 else drafts.take(10).forEach { draft ->
                     val item = draft.items.firstOrNull()
                     Text(item?.text?.ifBlank { "メディアのみの下書き" } ?: "空の下書き", color = c.text, maxLines = 2,
-                        modifier = Modifier.fillMaxWidth().clickable { text = item?.text.orEmpty(); images = emptyList(); restoredMediaIds = item?.media?.map { it.id }.orEmpty(); onDraftChanged(text, images); draftPickerOpen = false }.padding(vertical = 12.dp))
+                        modifier = Modifier.fillMaxWidth().clickable { text = item?.text.orEmpty(); images = emptyList(); restoredMediaIds = item?.media?.map { it.id }.orEmpty(); if (restoredMediaIds.isNotEmpty()) poll.clear(); onDraftChanged(text, images); draftPickerOpen = false }.padding(vertical = 12.dp))
                     HorizontalDivider(color = c.border)
                 }
             }
@@ -321,11 +340,8 @@ fun FullScreenComposer(
     var restoredMediaIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftPickerOpen by remember { mutableStateOf(false) }
     var confirmSaveOnClose by remember { mutableStateOf(false) }
-    var pollOptions by remember { mutableStateOf<List<String>?>(null) }
+    val poll = remember { PollDraft() }
     var pollEditorOpen by remember { mutableStateOf(false) }
-    var pollDays by remember { mutableStateOf("1") }
-    var pollHours by remember { mutableStateOf("0") }
-    var pollMinutes by remember { mutableStateOf("0") }
     var directPostApproved by rememberSaveable(text) { mutableStateOf(false) }
     // 連投: 2件目以降の本文（最大24件＝合計25件）と、返信できる人
     var threadTexts by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -338,23 +354,26 @@ fun FullScreenComposer(
         pickError = bad.firstNotNullOfOrNull { unsupportedMediaReason(context.contentResolver.getType(it)) }
         images = (images + ok).distinct().take(MAX_MEDIA_ITEMS)
     }
+    val gifPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && images.size < MAX_MEDIA_ITEMS) {
+            val reason = unsupportedMediaReason(context.contentResolver.getType(uri))
+            if (reason == null) images = (images + uri).distinct().take(MAX_MEDIA_ITEMS) else pickError = reason
+        }
+    }
     val shownError = pickError ?: errorMessage
     val weight = postWeight(text)
-    val normalizedPoll = pollOptions?.map { it.trim() }
-    val submittedOptions = normalizedPoll?.filter { it.isNotBlank() }
-    val durationMinutes = ((pollDays.toIntOrNull() ?: -1) * 1440) + ((pollHours.toIntOrNull() ?: -1) * 60) + (pollMinutes.toIntOrNull() ?: -1)
-    val pollValid = submittedOptions == null || (submittedOptions.size in 2..4 && submittedOptions.all { it.length <= 25 } && durationMinutes in 5..10080)
+    val hasMedia = images.isNotEmpty() || restoredMediaIds.isNotEmpty()
     val hasDeveloperTag = text.contains("#おうどんに伝えたい")
     val extrasOver = threadTexts.any { postWeight(it) > MAX_WEIGHT }
     val hasExtras = threadTexts.any { it.isNotBlank() }
-    val canSend = !posting && (text.isNotBlank() || images.isNotEmpty() || restoredMediaIds.isNotEmpty() || normalizedPoll != null) && weight <= MAX_WEIGHT && !extrasOver && pollValid && (!hasDeveloperTag || directPostApproved)
+    val canSend = !posting && (text.isNotBlank() || hasMedia || poll.active) && weight <= MAX_WEIGHT && !extrasOver && poll.valid && (!hasDeveloperTag || directPostApproved)
 
     Column(
         Modifier.fillMaxSize().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(CircleShape).clickable {
-                if (text.isNotBlank() || images.isNotEmpty() || restoredMediaIds.isNotEmpty() || pollOptions != null || hasExtras) confirmSaveOnClose = true else onClose()
+                if (text.isNotBlank() || hasMedia || poll.active || hasExtras) confirmSaveOnClose = true else onClose()
             }, contentAlignment = Alignment.Center) {
                 NorthIcon(NIcons.Close, c.text, 26.dp, modifier = Modifier.size(26.dp))
             }
@@ -364,9 +383,8 @@ fun FullScreenComposer(
             Box(
                 Modifier.height(44.dp).clip(CircleShape).background(c.accent.copy(alpha = if (canSend) 1f else .45f))
                     .clickable(enabled = canSend) {
-                        val poll = submittedOptions?.let { PollInput(it, durationMinutes) }
-                        onSubmit(text, images, restoredMediaIds, poll, threadTexts.filter { it.isNotBlank() }, replyPolicy) {
-                            text = ""; images = emptyList(); restoredMediaIds = emptyList(); pollOptions = null; threadTexts = emptyList()
+                        onSubmit(text, images, restoredMediaIds, poll.toInput(), threadTexts.filter { it.isNotBlank() }, replyPolicy) {
+                            text = ""; images = emptyList(); restoredMediaIds = emptyList(); poll.clear(); threadTexts = emptyList()
                         }
                     }
                     .padding(horizontal = 20.dp), contentAlignment = Alignment.Center,
@@ -413,9 +431,7 @@ fun FullScreenComposer(
                     }
                 }
                 if (restoredMediaIds.isNotEmpty()) Text("保存済みの添付 ${restoredMediaIds.size} 件", color = c.textMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                submittedOptions?.let { options ->
-                    Text("投票: ${options.joinToString(" / ")}", color = c.textMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
-                }
+                if (poll.active) PollSummary(poll, enabled = !posting) { pollEditorOpen = true }
 
                 // 280字を超えたとき、超えた分を自動で次のポストへ分ける
                 if (weight > MAX_WEIGHT) {
@@ -456,20 +472,26 @@ fun FullScreenComposer(
                 }
 
                 // 返信できる人（EVERYONE以外は連投APIで投稿される）
-                Text(
-                    "🌐 " + replyPolicyLabel(replyPolicy),
-                    color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 12.dp).clickable { policyDialogOpen = true },
-                )
+                Row(
+                    Modifier.padding(top = 10.dp, bottom = 8.dp).clip(CircleShape)
+                        .clickable(onClickLabel = "返信できる人を変更") { policyDialogOpen = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NorthIcon(NIcons.Globe, c.accent, 18.dp, modifier = Modifier.size(18.dp))
+                    Text(replyPolicyLabel(replyPolicy), color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         HorizontalDivider(color = c.border)
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val canAdd = !posting && images.size < MAX_MEDIA_ITEMS
+            val canAdd = !posting && images.size < MAX_MEDIA_ITEMS && !poll.active
             Box(Modifier.size(44.dp).clip(CircleShape).alpha(if (canAdd) 1f else .4f).clickable(enabled = canAdd) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, contentAlignment = Alignment.Center) {
                 NorthIcon(NIcons.Image, c.accent, 25.dp, modifier = Modifier.size(25.dp))
             }
-            Text(if (pollOptions == null) "投票を追加" else "投票を編集", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 10.dp).clickable { pollEditorOpen = true })
+            ComposerTool(NIcons.Gif, "GIFを追加", canAdd, 44.dp) { gifPicker.launch("image/gif") }
+            ComposerTool(NIcons.Poll, "アンケートを追加", !posting && !hasMedia, 44.dp) { pollEditorOpen = true }
             Spacer(Modifier.weight(1f))
             if (text.isNotEmpty()) { Spacer(Modifier.width(12.dp)); Text("$weight/$MAX_WEIGHT", color = if (weight > MAX_WEIGHT) c.danger else c.textMuted, fontSize = 13.sp) }
             // Web版の「＋」: 続きのポストを追加して、返信ツリーを一度に作成する
@@ -514,6 +536,7 @@ fun FullScreenComposer(
                     Text(item?.text?.ifBlank { "メディアのみの下書き" } ?: "空の下書き", color = c.text, maxLines = 2,
                         modifier = Modifier.fillMaxWidth().clickable {
                             text = item?.text.orEmpty(); images = emptyList(); restoredMediaIds = item?.media?.map { it.id }.orEmpty()
+                            if (restoredMediaIds.isNotEmpty()) poll.clear()
                             threadTexts = draft.items.drop(1).map { it.text }.take(24)
                             item?.replyPolicy?.takeIf { it in listOf("EVERYONE", "FOLLOWING", "MENTIONED") }?.let { replyPolicy = it }
                             draftPickerOpen = false
@@ -524,32 +547,7 @@ fun FullScreenComposer(
         },
         confirmButton = { TextButton(onClick = { draftPickerOpen = false }) { Text("閉じる", color = c.accent) } },
     )
-    if (pollEditorOpen) AlertDialog(
-        onDismissRequest = { pollEditorOpen = false },
-        containerColor = c.elev1,
-        title = { Text("投票を作成", color = c.text, fontWeight = FontWeight.ExtraBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("選択肢は2〜4個、各25文字以内です。未入力の選択肢は投稿時に除かれます。", color = c.textMuted, fontSize = 13.sp)
-                val editing = pollOptions ?: listOf("", "", "", "")
-                editing.forEachIndexed { index, option ->
-                    BasicTextField(value = option, onValueChange = { value ->
-                        val changed = editing.toMutableList(); changed[index] = value.take(25); pollOptions = changed
-                    }, textStyle = TextStyle(color = c.text, fontSize = 16.sp), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().background(c.elev2, RoundedCornerShape(10.dp)).padding(12.dp), decorationBox = { inner -> Box { if (option.isEmpty()) Text("選択肢 ${index + 1}", color = c.textMuted); inner() } })
-                }
-                HorizontalDivider(color = c.border)
-                Text("アンケート期間", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PollDurationField("日", pollDays) { pollDays = it.filter(Char::isDigit).take(2) }
-                    PollDurationField("時間", pollHours) { pollHours = it.filter(Char::isDigit).take(2) }
-                    PollDurationField("分", pollMinutes) { pollMinutes = it.filter(Char::isDigit).take(2) }
-                }
-                if (!pollValid) Text("選択肢を2〜4個入力し、期間は5分〜7日の範囲にしてください。", color = c.danger, fontSize = 13.sp)
-            }
-        },
-        confirmButton = { TextButton(onClick = { pollOptions = (pollOptions ?: listOf("", "", "", "")); pollEditorOpen = false }) { Text("完了", color = c.accent) } },
-        dismissButton = { TextButton(onClick = { pollEditorOpen = false }) { Text("閉じる", color = c.textMuted) } },
-    )
+    if (pollEditorOpen) PollEditorDialog(poll) { pollEditorOpen = false }
     if (confirmSaveOnClose) AlertDialog(
         onDismissRequest = { confirmSaveOnClose = false },
         containerColor = c.elev1,
@@ -742,11 +740,3 @@ private fun AppBugReportWarning(
     )
 }
 
-@Composable
-private fun RowScope.PollDurationField(label: String, value: String, onValueChange: (String) -> Unit) {
-    val c = North.colors
-    Column(Modifier.weight(1f)) {
-        Text(label, color = c.textMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
-        BasicTextField(value = value, onValueChange = onValueChange, textStyle = TextStyle(color = c.text, fontSize = 16.sp), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth().background(c.elev2, RoundedCornerShape(8.dp)).padding(10.dp))
-    }
-}

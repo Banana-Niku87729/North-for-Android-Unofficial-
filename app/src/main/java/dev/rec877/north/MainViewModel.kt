@@ -21,6 +21,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import dev.rec877.north.ui.theme.NorthColors
@@ -33,8 +35,6 @@ data class UiState(
     val me: User? = null,
     val posts: List<Post> = emptyList(),
     val nextCursor: String? = null,
-    /** true=「おすすめ」の並び / false=最新ポスト */
-    val ranked: Boolean = false,
     val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val posting: Boolean = false,
@@ -168,6 +168,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var ui by mutableStateOf(UiState(loggedIn = auth.isLoggedIn()))
         private set
+
+    /** ホームの上部に並べるタイムラインと、いま開いているもの。端末にアカウントごとに保存する */
+    var homeTabs by mutableStateOf(HomeTab.DEFAULTS)
+        private set
+    var homeTab by mutableStateOf(HomeTab.DEFAULTS.first())
+        private set
+    private val homeTimelines = HomeTimelines(api)
+    /** homeTabs を読み込んだアカウント（未読み込みは null） */
+    private var homeTabsAccount: String? = null
 
     /** 端末に追加済みのアカウント。トークン本体は AuthRepository の暗号化ストアだけに置く。 */
     var accounts by mutableStateOf(auth.accounts())
@@ -548,13 +557,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val gen = ++homeGeneration
         loadMoreJob?.cancel() // 追加読み込み中なら破棄（古いcursorの結果が混ざらないように）
         loadMoreJob = null
-        val ranked = ui.ranked
+        syncHomeTabs()
         ui = ui.copy(refreshing = true, loadingMore = false, message = null, reloginHint = false)
         // アカウント切替・追加直後も、前の表示名を再利用せず必ず認可済みユーザーを取得する。
         val me = api.me()
         auth.registerAuthenticatedAccount(me)
         accounts = auth.accounts()
-        val page = api.homeTimeline(null, ranked)
+        syncHomeTabs() // 初回ログインでは、ここで初めてアカウントが決まる
+        val page = homeTimelines.load(homeTab, me, null)
         if (gen != homeGeneration) return@launchSafely // 取得中に別の更新/切替が始まった
         rememberUsers(listOf(me) + page.items.map { it.author })
         ui = ui.copy(
@@ -565,24 +575,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun toggleRanked() {
+    /** アカウントが変わっていたら、そのアカウントのタイムライン構成を読み込む */
+    private fun syncHomeTabs() {
+        val account = auth.activeAccountId() ?: "none"
+        if (account == homeTabsAccount) return
+        homeTabsAccount = account
+        homeTimelines.reset()
+        homeTabs = prefs.getString(K_HOME_TABS_PREFIX + account, null)
+            ?.let { saved -> runCatching { Json.decodeFromString<List<HomeTab>>(saved) }.getOrNull() }
+            ?.takeIf { it.isNotEmpty() } ?: HomeTab.DEFAULTS
+        val selected = prefs.getString(K_HOME_TAB_PREFIX + account, null)
+        homeTab = homeTabs.firstOrNull { it.id == selected } ?: homeTabs.first()
+    }
+
+    fun selectHomeTab(tab: HomeTab) {
+        if (tab.id == homeTab.id) return
         homeGeneration++
         loadMoreJob?.cancel()
         loadMoreJob = null
-        ui = ui.copy(ranked = !ui.ranked, posts = emptyList(), nextCursor = null, loadingMore = false)
+        homeTab = tab
+        prefs.edit().putString(K_HOME_TAB_PREFIX + (homeTabsAccount ?: "none"), tab.id).apply()
+        ui = ui.copy(posts = emptyList(), nextCursor = null, loadingMore = false)
         refresh()
+    }
+
+    fun saveHomeTabs(tabs: List<HomeTab>) {
+        if (tabs.isEmpty()) return
+        homeTabs = tabs.distinctBy { it.id }
+        prefs.edit().putString(K_HOME_TABS_PREFIX + (homeTabsAccount ?: "none"), Json.encodeToString(homeTabs)).apply()
+        // 開いていたものを外したときは、先頭へ移る
+        if (homeTabs.none { it.id == homeTab.id }) selectHomeTab(homeTabs.first())
+    }
+
+    /** 他の人のプロフィール装飾を、この端末で非表示にしているか */
+    fun isDecorationHidden(userId: String): Boolean = prefs.getBoolean(K_HIDE_DECORATION_PREFIX + userId, false)
+    fun setDecorationHidden(userId: String, hidden: Boolean) {
+        prefs.edit().apply { if (hidden) putBoolean(K_HIDE_DECORATION_PREFIX + userId, true) else remove(K_HIDE_DECORATION_PREFIX + userId) }.apply()
     }
 
     fun loadMore() {
         val cursor = ui.nextCursor ?: return
         if (ui.loadingMore || ui.refreshing) return
         val gen = homeGeneration
-        val ranked = ui.ranked // cursorは取得時のモード専用。送信時にも同じモードを使う
+        val tab = homeTab // cursorは取得時のタイムライン専用
+        val me = ui.me ?: return
         loadMoreJob = launchSafely {
             ui = ui.copy(loadingMore = true)
             try {
-                val page = api.homeTimeline(cursor, ranked) // nextCursorは加工せずそのまま渡す
-                if (gen != homeGeneration || ranked != ui.ranked) return@launchSafely
+                val page = homeTimelines.load(tab, me, cursor)
+                if (gen != homeGeneration) return@launchSafely
                 rememberUsers(page.items.map { it.author })
                 // LazyColumnのkeyが重複すると落ちるので、IDで重複を除く
                 ui = ui.copy(
@@ -595,7 +636,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (gen == homeGeneration && e.status == 400) {
                     ui = ui.copy(
                         loadingMore = false,
-                        message = "${e.message}\n[debug] ranked=$ranked status=${e.status}\ncursor=${cursor.take(700)}\nbody=${e.body.take(300)}\n${api.lastInnerError}",
+                        message = "${e.message}\n[debug] timeline=${tab.id} status=${e.status}\ncursor=${cursor.take(700)}\nbody=${e.body.take(300)}\n${api.lastInnerError}",
                     )
                 } else throw e
             }
@@ -675,7 +716,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (refresh) newsError = null
         viewModelScope.launch {
             try {
-                val page = api.news(cursor)
+                val page = api.withViewerState(api.news(cursor))
                 if (gen != newsGeneration) return@launch
                 rememberUsers(page.items.map { it.author })
                 news = (if (refresh) page.items else news + page.items).distinctBy { it.id }
@@ -1228,6 +1269,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val K_HISTORY = "search_history"
+        const val K_HOME_TABS_PREFIX = "home_tabs_"
+        const val K_HOME_TAB_PREFIX = "home_tab_selected_"
+        const val K_HIDE_DECORATION_PREFIX = "hide_decoration_"
         const val K_BG_NOTIF = "bg_notif"
         const val K_ASKED_PERM = "asked_notif_perm"
         const val K_ACCOUNT_NOTIFICATION_PREFIX = "account_notification_"

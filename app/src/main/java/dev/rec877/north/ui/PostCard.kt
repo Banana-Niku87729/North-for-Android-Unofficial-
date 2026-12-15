@@ -702,7 +702,7 @@ fun UserBadges(user: User, compact: Boolean = true) {
     }
     // ポスト一覧などの名前の横には、実績バッジを小さく並べる（プロフィールは専用の行に出す）
     if (compact) user.shownBadges().forEach { b ->
-        dev.rec877.north.badgeDef(b.key)?.let { BadgeIcon(it, 15.dp, Modifier.padding(start = 3.dp)) }
+        dev.rec877.north.badgeDef(b)?.let { BadgeIcon(it, 15.dp, Modifier.padding(start = 3.dp)) }
     }
     if (user.isProtected) androidx.compose.foundation.Image(painterResource(R.drawable.ic_locked), "非公開アカウント", Modifier.padding(start = 3.dp).size(if (compact) 14.dp else 17.dp), colorFilter = ColorFilter.tint(c.text))
 }

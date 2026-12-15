@@ -10,6 +10,8 @@ data class BadgeDef(
     /** base / bronze / silver / gold / platinum / aurora */
     val tier: String,
     val manual: Boolean,
+    /** ガチャで手に入るバッジのとき、その図柄の情報 */
+    val collectible: Collectible? = null,
 )
 
 private val BADGE_COUNTS = listOf(10, 100, 1_000, 10_000, 100_000, 1_000_000)
@@ -46,3 +48,22 @@ val ALL_BADGES: List<BadgeDef> = BADGE_FAMILIES.flatMap { f ->
 private val BADGE_BY_KEY = ALL_BADGES.associateBy { it.key }
 
 fun badgeDef(key: String?): BadgeDef? = key?.let { BADGE_BY_KEY[it] }
+
+
+private val RARITY_TIER = mapOf("NORMAL" to "base", "RARE" to "silver", "EPIC" to "aurora")
+private val RARITY_NAME = mapOf("NORMAL" to "ノーマル", "RARE" to "レア", "EPIC" to "激レア")
+
+/** 実績バッジは定義表から、ガチャのバッジ（key は coin:ID）は応答に付いてくる情報から組み立てる */
+fun badgeDef(badge: DisplayedBadge): BadgeDef? {
+    val item = badge.collectible ?: return badgeDef(badge.key)
+    val rarity = RARITY_NAME[item.rarity]
+    return BadgeDef(
+        key = badge.key,
+        name = item.name,
+        description = "バッジガチャで獲得" + (if (rarity != null) "（$rarity）" else ""),
+        family = "collectible",
+        tier = RARITY_TIER[item.rarity] ?: "base",
+        manual = false,
+        collectible = item,
+    )
+}

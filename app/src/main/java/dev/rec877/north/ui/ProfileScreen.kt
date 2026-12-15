@@ -63,6 +63,9 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import dev.rec877.north.Config
 import dev.rec877.north.Dest
+import dev.rec877.north.DisplayedBadge
+import dev.rec877.north.ProfileDecoration
+import kotlinx.coroutines.CancellationException
 import dev.rec877.north.MainViewModel
 import dev.rec877.north.Media
 import dev.rec877.north.Post
@@ -125,17 +128,35 @@ class ProfileController(private val vm: MainViewModel, val handle: String) : Scr
     val listState = LazyListState()
     private var started = false
 
+    /** 表示中のバッジ。公式APIの応答にはガチャのバッジが無いことがあるため、公開情報から取る（null=未取得） */
+    var badges by mutableStateOf<List<DisplayedBadge>?>(null); private set
+    var decoration by mutableStateOf<ProfileDecoration?>(null); private set
+    var decorationHidden by mutableStateOf(false); private set
+
+    /** 飾りの情報なので、取れなくてもエラーは出さずプロフィール本体だけを見せる */
+    private suspend fun loadExtras() {
+        try { badges = vm.api.profileBadges(handle) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        try { decoration = vm.api.profileDecoration(handle) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    }
+
+    fun updateDecorationHidden(hidden: Boolean) {
+        val id = user?.id ?: return
+        decorationHidden = hidden
+        vm.setDecorationHidden(id, hidden)
+    }
+
     fun start() {
         if (started) return
         started = true
         loadUser()
         vm.launchSafely { posts.first() }
+        vm.launchSafely { loadExtras() }
     }
 
     fun loadUser() {
         vm.launchSafely(onError = { failed = true }) {
             failed = false
-            user = vm.api.user(handle).also { vm.rememberUsers(listOf(it)) }
+            user = vm.api.user(handle).also { vm.rememberUsers(listOf(it)); decorationHidden = vm.isDecorationHidden(it.id) }
         }
     }
 
@@ -147,6 +168,7 @@ class ProfileController(private val vm: MainViewModel, val handle: String) : Scr
             failed = false
             user = vm.api.user(handle).also { vm.rememberUsers(listOf(it)) }
             if (tab == 0) posts.first() else likes.first()
+            loadExtras()
             refreshing = false
         }
     }
@@ -253,6 +275,10 @@ fun ProfileScreen(
                     item(key = "header") {
                         ProfileHeader(
                             user, isSelf, loader,
+                            badges = ctl.badges ?: user.shownBadges(),
+                            decoration = ctl.decoration,
+                            decorationHidden = ctl.decorationHidden,
+                            onDecorationHidden = ctl::updateDecorationHidden,
                             onFollow = { ctl.toggleFollow() },
                             postNotificationsEnabled = ctl.postNotificationsEnabled,
                             onTogglePostNotifications = { ctl.togglePostNotifications() },
@@ -324,6 +350,10 @@ private fun ProfileHeader(
     user: User,
     isSelf: Boolean,
     loader: ImageLoader,
+    badges: List<DisplayedBadge>,
+    decoration: ProfileDecoration?,
+    decorationHidden: Boolean,
+    onDecorationHidden: (Boolean) -> Unit,
     onFollow: () -> Unit,
     postNotificationsEnabled: Boolean,
     onTogglePostNotifications: () -> Unit,
@@ -465,10 +495,20 @@ private fun ProfileHeader(
                 }
             }
 
-            ProfileBadgeRow(user.shownBadges(), isSelf)
+            ProfileBadgeRow(badges, isSelf)
 
             if (!user.bio.isNullOrBlank()) {
                 Text(user.bio, color = c.text, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 12.dp))
+            }
+
+            if (decoration != null) {
+                ProfileDecorationCard(
+                    decoration, loader,
+                    hidden = decorationHidden,
+                    onHiddenChange = onDecorationHidden,
+                    // 投票にはWebのログインが要るので、Webのプロフィールを開く
+                    onVote = { openWebPage(context, Config.WEB_BASE + "/" + Uri.encode(user.handle)) },
+                )
             }
 
             val meta = buildList<String> {
@@ -566,6 +606,7 @@ private fun CompactProfileBar(user: User, onSearchPosts: (String) -> Unit) {
 @Composable
 private fun EditProfileDialog(user: User, vm: MainViewModel, onDismiss: () -> Unit) {
     val c = North.colors
+    val context = LocalContext.current
     var name by remember(user.id) { mutableStateOf(user.name) }
     var bio by remember(user.id) { mutableStateOf(user.bio.orEmpty()) }
     var location by remember(user.id) { mutableStateOf(user.location.orEmpty()) }
@@ -585,6 +626,11 @@ private fun EditProfileDialog(user: User, vm: MainViewModel, onDismiss: () -> Un
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { avatarPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text(if (avatar == null) "アイコンを変更" else "アイコンを選択済み", color = c.accent) }
                 TextButton(onClick = { headerPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text(if (header == null) "ヘッダーを変更" else "ヘッダーを選択済み", color = c.accent) }
+            }
+            // バッジと装飾は公式APIで変更できないため、Webの設定を開く
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { openWebPage(context, Config.BADGE_SETTINGS_PAGE) }, modifier = Modifier.weight(1f)) { Text("バッジ（Web）", color = c.accent) }
+                TextButton(onClick = { openWebPage(context, Config.DECORATION_EDITOR_PAGE) }, modifier = Modifier.weight(1f)) { Text("装飾（Web）", color = c.accent) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("キャンセル", color = c.textMuted) }

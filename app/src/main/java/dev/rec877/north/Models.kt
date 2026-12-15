@@ -33,11 +33,38 @@ data class User(
 )
 
 @Serializable
-data class DisplayedBadge(val key: String, val awardedAt: String? = null, val displayOrder: Int? = null)
+data class DisplayedBadge(
+    val key: String,
+    val awardedAt: String? = null,
+    val displayOrder: Int? = null,
+    /** 同じバッジを複数付けているときの、2個目以降の位置 */
+    val extraDisplayOrders: List<Int>? = null,
+    /** ガチャで手に入れたバッジのとき */
+    val collectible: Collectible? = null,
+)
+
+/** ガチャのバッジ。imageUrl があれば画像、無ければ symbol の図柄で描く */
+@Serializable
+data class Collectible(
+    val id: String = "",
+    val name: String = "",
+    /** NORMAL / RARE / EPIC */
+    val rarity: String = "NORMAL",
+    val symbol: String = "✦",
+    /** blue / violet / green / amber / pink */
+    val tone: String = "blue",
+    val imageUrl: String? = null,
+)
+
+@Serializable data class BadgePage(val items: List<DisplayedBadge> = emptyList())
 
 /** 表示するバッジ。ユーザー詳細に無いときは、固定ポストの投稿者（同じ本人）の情報を使う */
 fun User.shownBadges(): List<DisplayedBadge> =
-    (displayedBadges.ifEmpty { pinnedTweet?.author?.displayedBadges.orEmpty() })
+    displayedBadges.ifEmpty { pinnedTweet?.author?.displayedBadges.orEmpty() }.inDisplayOrder()
+
+/** 表示位置の順に最大5個。同じバッジを複数付けている分も展開する */
+fun List<DisplayedBadge>.inDisplayOrder(): List<DisplayedBadge> =
+    flatMap { b -> listOf(b) + b.extraDisplayOrders.orEmpty().map { b.copy(displayOrder = it, extraDisplayOrders = null) } }
         .sortedBy { it.displayOrder ?: Int.MAX_VALUE }
         .take(5)
 
@@ -105,6 +132,17 @@ data class LinkPreview(
     val imageUrl: String? = null,
     val domain: String? = null,
 )
+
+/** 公開中のプロフィール装飾（NorthScript）。counts は作者が表示を選んだ集計だけが入る */
+@Serializable
+data class ProfileDecoration(
+    val id: String,
+    val source: String = "",
+    val media: Map<String, DecorationMedia> = emptyMap(),
+    val counts: Map<String, Int> = emptyMap(),
+)
+
+@Serializable data class DecorationMedia(val url: String = "", val alt: String? = null)
 
 /** 投稿者(userId)のUserを f で書き換える。リポスト元・引用先の投稿者も対象 */
 fun Post.withAuthorPatched(userId: String, f: (User) -> User): Post {

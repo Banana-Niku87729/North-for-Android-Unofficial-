@@ -17,6 +17,7 @@ object Dest {
     const val SETTINGS = "settings"
     const val UPDATES = "updates"
     const val STATISTICS = "statistics"
+    const val APPS = "apps"
 }
 
 /** アプリが前面にいるか。前面のときは、バックグラウンド通知を出さない（アプリ内のバッジで足りるため） */

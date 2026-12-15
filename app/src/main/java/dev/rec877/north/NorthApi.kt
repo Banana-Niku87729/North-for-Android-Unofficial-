@@ -228,6 +228,28 @@ class NorthApi(private val auth: AuthRepository, private val http: OkHttpClient)
         return json.decodeFromString<Envelope<PostPage>>(send("GET", "/2/timelines/home$q")).data
     }
 
+    suspend fun listTimeline(id: String, cursor: String? = null): PostPage =
+        json.decodeFromString<Envelope<PostPage>>(
+            send("GET", "/2/lists/${URLEncoder.encode(id, "UTF-8")}/timeline" + cursorQuery(cursor))
+        ).data
+
+    /**
+     * ログインなしで取った公開ポストに、自分の状態（いいね済みなど）を付け直す。
+     * ブロック・ミュート・削除で見られないポストは、公式APIの応答から外れるのでここで消える。
+     */
+    suspend fun withViewerState(page: PostPage): PostPage {
+        if (page.items.isEmpty()) return page
+        val ids = page.items.take(100).joinToString(",") { it.id }
+        val mine = try {
+            json.decodeFromString<Envelope<PostPage>>(send("GET", "/2/tweets?ids=" + URLEncoder.encode(ids, "UTF-8"))).data.items
+        } catch (e: ApiException) {
+            return page // 一時的な失敗なら、公開情報のまま表示する
+        } catch (e: IOException) {
+            return page
+        }.associateBy { it.id }
+        return page.copy(items = page.items.mapNotNull { p -> mine[p.id]?.let { it.copy(linkPreview = it.linkPreview ?: p.linkPreview) } })
+    }
+
     /** 診断用（互換のため残置。現在は常に null） */
     @Volatile var lastInnerError: String? = null
 
@@ -247,6 +269,8 @@ class NorthApi(private val auth: AuthRepository, private val http: OkHttpClient)
         json.decodeFromString<Envelope<TrendPage>>(send("GET", "/2/trends")).data.items
 
     // ---- north.rip/api/... （Web版と同じ系統。{"data":...}の包みが有っても無くても読めるようにする）----
+    // northの決まりで、アプリのトークンは /2 専用。/api はログイン不要の公開情報だけを、トークンを付けずに読む。
+    // コイン残高・ガチャ・装飾の編集などWebのログインが要るものは、アプリからは呼ばずWebのページを開く。
 
     /** 公開の統計。ログイン不要なのでトークンは送らない */
     suspend fun statistics(): Statistics =
@@ -254,7 +278,22 @@ class NorthApi(private val auth: AuthRepository, private val http: OkHttpClient)
 
     /** 検索画面「ニュース」タブ。ポストと同じ形で、linkPreview が付く */
     suspend fun news(cursor: String? = null): PostPage =
-        decodeLoose(send("GET", "/api/explore/news" + cursorQuery(cursor), base = Config.WEB_BASE))
+        decodeLoose(send("GET", "/api/explore/news" + cursorQuery(cursor), base = Config.WEB_BASE, authenticated = false))
+
+    /** プロフィールに表示中のバッジ（ガチャのバッジを含む） */
+    suspend fun profileBadges(handle: String): List<DisplayedBadge> =
+        decodeLoose<BadgePage>(
+            send("GET", "/api/users/${URLEncoder.encode(handle, "UTF-8")}/badges", base = Config.WEB_BASE, authenticated = false)
+        ).items.filter { it.displayOrder != null }.inDisplayOrder()
+
+    /** 公開中のプロフィール装飾。設定していない人は null */
+    suspend fun profileDecoration(handle: String): ProfileDecoration? = try {
+        decodeLoose<ProfileDecoration>(
+            send("GET", "/api/users/${URLEncoder.encode(handle, "UTF-8")}/north-script", base = Config.WEB_BASE, authenticated = false)
+        ).takeIf { it.source.isNotBlank() }
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
 
     /** 自分をブロックしている人数。応答の形が未確認なので、数値を持つ最初の項目を拾う */
     suspend fun blockedByCount(): Int? =

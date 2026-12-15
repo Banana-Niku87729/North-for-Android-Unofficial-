@@ -26,6 +26,35 @@ class NIcon(
 )
 
 object NIcons {
+    /** Web版のアンケートと同じ図柄（丸3つ＋行3本）。 */
+    val Poll = NIcon(strokes = listOf(
+        "M4 7a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0Z",
+        "M4 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0Z",
+        "M4 17a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0Z",
+        "M9 7h10M9 12h10M9 17h10",
+    ))
+    /** 返信できる人の選択に使う地球儀。 */
+    val Globe = NIcon(strokes = listOf(
+        "M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0Z",
+        "M8.4 12a3.6 8.5 0 1 0 7.2 0a3.6 8.5 0 1 0-7.2 0Z",
+        "M3.9 9.2h16.2M3.9 14.8h16.2",
+    ), strokeWidth = 1.6f)
+    /** 角丸の枠に「GIF」。アンケートと見分けられるよう、文字の形をそのまま線で描く。 */
+    val Gif = NIcon(strokes = listOf(
+        "M5 5h14a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 19H5a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 5 5Z",
+        "M10 10.1A2.3 2.3 0 0 0 5.6 11v2a2.2 2.2 0 0 0 4.4 0v-.7H8.3",
+        "M12.8 9v6",
+        "M18.4 9h-2.9v6M15.5 12h2.4",
+    ), strokeWidth = 1.5f)
+    /** アプリ一覧（4つのタイル） */
+    val Apps = NIcon(strokes = listOf(
+        "M4.5 4.5h5.5v5.5H4.5Z", "M14 4.5h5.5v5.5H14Z", "M4.5 14h5.5v5.5H4.5Z", "M14 14h5.5v5.5H14Z",
+    ))
+    val Coin = NIcon(
+        strokes = listOf("M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0Z"),
+        fills = listOf("M12 6.6C12.3 11 13.2 11.8 17 12C13.2 12.2 12.3 13 12 17.4C11.7 13 10.8 12.2 7 12C10.8 11.8 11.7 11 12 6.6Z"),
+    )
+    val Up = NIcon(strokes = listOf("M12 19V5", "m6 11 6-6 6 6"), strokeWidth = 2f)
     val Message = NIcon(strokes = listOf("M3 5h18v14H3Z", "m3 5 9 7 9-7"))
     val Reply = NIcon(strokes = listOf(
         "M4 11.5c0-3.6 3.1-6.5 7-6.5h2c3.9 0 7 2.9 7 6.5S16.9 18 13 18h-1.5L7 21.2V17.4C5.2 16.2 4 14 4 11.5Z"
