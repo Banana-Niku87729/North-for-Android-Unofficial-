@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -151,10 +152,10 @@ fun PostLinks(text: String, preview: LinkPreview?, loader: ImageLoader, onOpenUr
 @Composable
 private fun YouTubeEmbed(link: EmbedLink.YouTube, loader: ImageLoader, onOpenUrl: (String) -> Unit) {
     val c = North.colors
-    val shape = RoundedCornerShape(16.dp)
     val meta by produceState<YouTubeMeta?>(null, link.videoId) { value = EmbedRepo.youtube(link) }
     // 画面外へ出ると再生は止まる（プレーヤーを作り直す）ので、一覧を重くしない
     var playing by remember(link.videoId) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
 
     Column(Modifier.fillMaxWidth().padding(top = 8.dp).clip(shape).border(1.dp, c.border, shape)) {
         Column(
@@ -221,6 +222,9 @@ private fun YouTubeWebPlayer(link: EmbedLink.YouTube, modifier: Modifier = Modif
     val webView = remember(link.videoId) {
         WebView(ctx).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
+            // 指定しないと高さが WRAP_CONTENT 扱いになり、WebView はページの「高さ100%」を0として計算する。
+            // その結果プレーヤーが高さ0で動き、音だけ鳴って映像が真っ黒になる。
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
@@ -320,7 +324,8 @@ private fun ExternalAvatar(url: String?, size: Dp, loader: ImageLoader) {
 @Composable
 private fun TweetCard(t: TweetData, link: EmbedLink.Tweet, loader: ImageLoader, onOpenUrl: (String) -> Unit) {
     val c = North.colors
-    val shape = RoundedCornerShape(16.dp)
+    var videoPlaying by remember(link.id) { mutableStateOf(false) }
+    val shape = if (videoPlaying) RectangleShape else RoundedCornerShape(16.dp)
     val privacy = LocalMediaPrivacy.current
     var revealed by remember(link.id) { mutableStateOf(false) }
     // 配慮モード中・センシティブ指定のポストは、メディアをタップするまで取得しない
@@ -364,7 +369,7 @@ private fun TweetCard(t: TweetData, link: EmbedLink.Tweet, loader: ImageLoader, 
                     TextButton(onClick = { revealed = true }) { Text("このメディアを表示", color = c.accent) }
                 }
             } else {
-                TweetMediaBlock(t.media, loader) { onOpenUrl(link.url) }
+                TweetMediaBlock(t.media, loader, onVideoPlay = { videoPlaying = true }) { onOpenUrl(link.url) }
             }
         }
 
@@ -390,10 +395,10 @@ private fun TweetStat(icon: NIcon, count: Long) {
 }
 
 @Composable
-private fun TweetMediaBlock(media: List<TweetMedia>, loader: ImageLoader, onTapPhoto: () -> Unit) {
+private fun TweetMediaBlock(media: List<TweetMedia>, loader: ImageLoader, onVideoPlay: () -> Unit, onTapPhoto: () -> Unit) {
     val video = media.firstOrNull { it.kind != "photo" }
     if (video != null) {
-        TweetVideo(video, loader)
+        TweetVideo(video, loader, onVideoPlay)
         return
     }
     val photos = media.take(4)
@@ -423,7 +428,7 @@ private fun TweetMediaBlock(media: List<TweetMedia>, loader: ImageLoader, onTapP
 
 /** サムネイルを押したときだけプレーヤーを作る（GIFはミュートでループ）。 */
 @Composable
-private fun TweetVideo(media: TweetMedia, loader: ImageLoader) {
+private fun TweetVideo(media: TweetMedia, loader: ImageLoader, onPlay: () -> Unit) {
     var playing by remember(media.url) { mutableStateOf(false) }
     val ratio = if (media.width > 0 && media.height > 0) (media.width.toFloat() / media.height).coerceIn(0.6f, 2f) else 16f / 9f
     val isGif = media.kind == "gif"
@@ -432,7 +437,7 @@ private fun TweetVideo(media: TweetMedia, loader: ImageLoader) {
             if (playing) {
                 ExternalVideoPlayer(media.url, loop = isGif, modifier = Modifier.fillMaxSize())
             } else {
-                Box(Modifier.fillMaxSize().clickable { playing = true }, contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().clickable { playing = true; onPlay() }, contentAlignment = Alignment.Center) {
                     media.thumbnail?.let {
                         AsyncImage(
                             model = it, imageLoader = loader, contentDescription = null,

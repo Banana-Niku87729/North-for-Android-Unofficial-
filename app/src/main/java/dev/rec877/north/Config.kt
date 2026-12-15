@@ -10,6 +10,12 @@ object Config {
     /** Web版と同じホストの /api/...（統計・ニュース・ブロックされた人数）。OAuthの /2 とは別系統 */
     const val WEB_BASE = "https://north.rip"
 
+    /** アプリからは操作できない機能の、Web版のページ */
+    const val COINS_PAGE = "$WEB_BASE/i/north-coins"
+    const val DECORATION_EDITOR_PAGE = "$WEB_BASE/i/profile-decorations"
+    const val DECORATION_SPEC_PAGE = "$WEB_BASE/i/profile-decorations/spec"
+    const val BADGE_SETTINGS_PAGE = "$WEB_BASE/settings/profile"
+
     /** northに登録したリダイレクトURIと1文字も違わないこと（完全一致で検査されます） */
     const val REDIRECT_URI = "https://north-callback.nikubanana809.workers.dev/callback"
 

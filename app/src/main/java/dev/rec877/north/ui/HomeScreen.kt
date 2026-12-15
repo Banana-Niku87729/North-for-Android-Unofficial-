@@ -9,7 +9,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -153,6 +158,16 @@ fun AppShell(vm: MainViewModel, loader: ImageLoader) {
     // 検索結果は「語句 + タブ」が変わるたびに新しい状態にして、必ず先頭から表示する。
     val homeListState = rememberLazyListState()
     val notifListState = rememberLazyListState()
+    val homeTabsScroll = rememberScrollState()
+    // タイムラインのタブ列の位置。横にスクロールしている間は、そこからの右スワイプでドロワーを開かない
+    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var homeTabsCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    fun onScrolledHomeTabs(position: Offset): Boolean {
+        if (tab != 0 || vm.backStack.isNotEmpty() || homeTabsScroll.value == 0) return false
+        val content = contentCoords?.takeIf { it.isAttached } ?: return false
+        val tabs = homeTabsCoords?.takeIf { it.isAttached } ?: return false
+        return content.localBoundingBoxOf(tabs).contains(position)
+    }
     val searchListState = rememberSaveable(
         vm.search.query, vm.search.tab, vm.search.version, saver = LazyListState.Saver
     ) { LazyListState() }
@@ -250,7 +265,7 @@ fun AppShell(vm: MainViewModel, loader: ImageLoader) {
 
         val swipeDrawerEnabled = tab != 3 && !(top?.startsWith("user:") ?: false)
         Box(
-            Modifier.weight(1f).fillMaxWidth().pointerInput(swipeDrawerEnabled) {
+            Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { contentCoords = it }.pointerInput(swipeDrawerEnabled) {
                 if (!swipeDrawerEnabled) return@pointerInput
                 val threshold = 90.dp.toPx()
                 val slop = viewConfiguration.touchSlop
@@ -258,6 +273,7 @@ fun AppShell(vm: MainViewModel, loader: ImageLoader) {
                 // こうしないと、指を離した位置のポストがタップ扱いで開いてしまう
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (onScrolledHomeTabs(down.position)) return@awaitEachGesture
                     var dx = 0f
                     var dy = 0f
                     var mode = 0 // 0=未判定 1=右スワイプ 2=それ以外（縦スクロールなど）
@@ -285,6 +301,8 @@ fun AppShell(vm: MainViewModel, loader: ImageLoader) {
                     onOpenAccountMenu = { accountDrawerOpen = true },
                     onInlineDraftChanged = { text, images -> inlineDraftText = text; inlineDraftImages = images },
                     clearInlineDraftVersion = clearInlineDraftVersion,
+                    tabsScroll = homeTabsScroll,
+                    onTabsPositioned = { homeTabsCoords = it },
                 )
                 1 -> SearchScreen(vm, loader, actions, searchListState)
                 2 -> NotificationsScreen(vm, loader, notifListState)
@@ -319,6 +337,7 @@ fun AppShell(vm: MainViewModel, loader: ImageLoader) {
                             top == dev.rec877.north.Dest.SETTINGS -> SettingsScreen(vm)
                             top == dev.rec877.north.Dest.UPDATES -> UpdateScreen(vm)
                             top == dev.rec877.north.Dest.STATISTICS -> StatisticsScreen(vm, loader)
+                            top == dev.rec877.north.Dest.APPS -> AppsScreen(onBack = vm::back)
                         }
                     }
                 }
@@ -603,10 +622,13 @@ private fun HomeContent(
     onOpenAccountMenu: () -> Unit,
     onInlineDraftChanged: (String, List<Uri>) -> Unit,
     clearInlineDraftVersion: Int,
+    tabsScroll: ScrollState,
+    onTabsPositioned: (LayoutCoordinates) -> Unit,
 ) {
     val c = North.colors
     val ui = vm.ui
     val scope = rememberCoroutineScope()
+    var editingTabs by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         // ---- ヘッダー（サイトの .head: 左にアバター、タイトル「ホーム」）----
@@ -629,16 +651,17 @@ private fun HomeContent(
             )
         }
         HorizontalDivider(color = c.border)
-        // 「おすすめ」⇄「最新ポスト」の切り替え（サイトのタブ。以前は✦アイコンだった）。
-        // 選択中のタブをもう一度押すと先頭へ戻る。
-        NorthTabs(
-            labels = listOf("おすすめ", "最新ポスト"),
-            selected = if (ui.ranked) 0 else 1,
-        ) { index ->
-            val wantRanked = index == 0
-            if (wantRanked != ui.ranked) vm.toggleRanked()
+        HomeTimelineTabs(
+            tabs = vm.homeTabs,
+            selectedId = vm.homeTab.id,
+            scroll = tabsScroll,
+            onEdit = { editingTabs = true },
+            modifier = Modifier.onGloballyPositioned(onTabsPositioned),
+        ) { tab ->
+            if (tab.id != vm.homeTab.id) vm.selectHomeTab(tab)
             else scope.launch { listState.animateScrollToItem(0) }
         }
+        if (editingTabs) HomeTimelineEditor(vm) { editingTabs = false }
 
         PullToRefreshBox(
             isRefreshing = ui.refreshing,
@@ -652,7 +675,7 @@ private fun HomeContent(
                         loader = loader,
                         posting = ui.posting,
                         onSubmit = { text, images, onDone -> vm.post(text, images, onDone = onDone) },
-                        onSubmitWithSavedMediaIds = { text, images, savedMediaIds, onDone -> vm.post(text, images, existingMediaIds = savedMediaIds, onDone = onDone) },
+                        onSubmitFull = { text, images, savedMediaIds, poll, onDone -> vm.post(text, images, poll = poll, existingMediaIds = savedMediaIds, onDone = onDone) },
                         onDraftChanged = onInlineDraftChanged,
                         clearDraftVersion = clearInlineDraftVersion,
                         drafts = vm.drafts,
